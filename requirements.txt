@@ -21,3 +21,6 @@ joblib==1.6.0
 
 # Testing
 pytest==9.2.0
+
+#Jupyter Notebook
+ipykernel==7.4.0
