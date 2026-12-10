@@ -339,7 +339,7 @@ def predict_default_probability(
 def run_experiment() -> None:
 
     from src.evaluation import evaluate_model
-    from src.cost_analysis import calculate_cost
+    from src.cost_analysis import calculate_cost, optimal_cost_threshold
 
     print("\nCREDIT RISK RESEARCH EXPERIMENT")
     print("=" * 60)
@@ -395,6 +395,31 @@ def run_experiment() -> None:
     cost_results = []
 
     reliability_results = []
+    prediction_results = []
+    cost_comparison_results = []
+    calibration_threshold_results = []
+
+    # Descriptive threshold analysis on the calibration set only.
+    # These curves are in-sample for the calibrated variants;
+    # do not select thresholds or models from the test set.
+    for (model_name, calibration_method), model in model_variants.items():
+        y_cal_proba = predict_default_probability(model, X_cal)
+
+        for c_fp, c_fn in COST_SCENARIOS:
+            for threshold_value in np.linspace(0.0, 1.0, 101):
+                threshold_value = float(threshold_value)
+                result = calculate_cost(
+                    y_cal, y_cal_proba, c_fp=c_fp, c_fn=c_fn,
+                    threshold=threshold_value
+                )
+                calibration_threshold_results.append({
+                    "model": model_name,
+                    "calibration": calibration_method,
+                    "c_fp": c_fp,
+                    "c_fn": c_fn,
+                    "threshold": threshold_value,
+                    **result
+                })
 
     # ----------------------------------------------
     # Step 5: Final test evaluation
@@ -414,6 +439,16 @@ def run_experiment() -> None:
             model,
             X_test
         )
+
+        # Save aligned test predictions for ROC, PR and confusion matrices.
+        prediction_results.append(pd.DataFrame({
+            "sample_id": X_test.index.to_numpy(),
+            "model": model_name,
+            "calibration": calibration_method,
+            "y_true": y_test.to_numpy(),
+            "y_proba": y_proba,
+            "y_pred": (y_proba >= DEFAULT_THRESHOLD).astype(int)
+        }))
 
         # Calculate AUC, F1 and Brier Score
         metrics = evaluate_model(
@@ -478,7 +513,7 @@ def run_experiment() -> None:
 
         for c_fp, c_fn in COST_SCENARIOS:
 
-            threshold = c_fp / (c_fp + c_fn)
+            threshold = optimal_cost_threshold(c_fp, c_fn)
 
             costs = calculate_cost(
                 y_test,
@@ -512,6 +547,25 @@ def run_experiment() -> None:
                     float(costs["average_cost"])
 
             })
+
+            # Compare the fixed 0.5 policy with the theoretical cost threshold.
+            default_costs = calculate_cost(
+                y_test, y_proba, c_fp=c_fp, c_fn=c_fn,
+                threshold=DEFAULT_THRESHOLD
+            )
+            for policy, policy_threshold, policy_costs in [
+                ("default", DEFAULT_THRESHOLD, default_costs),
+                ("cost_sensitive", threshold, costs)
+            ]:
+                cost_comparison_results.append({
+                    "model": model_name,
+                    "calibration": calibration_method,
+                    "policy": policy,
+                    "c_fp": c_fp,
+                    "c_fn": c_fn,
+                    "threshold": policy_threshold,
+                    **policy_costs
+                })
 
     # ----------------------------------------------
     # Step 8: Export results
@@ -547,6 +601,16 @@ def run_experiment() -> None:
     reliability_df.to_csv(
         OUTPUT_DIR / "reliability_data.csv",
         index=False
+    )
+
+    predictions_df = pd.concat(prediction_results, ignore_index=True)
+    comparison_df = pd.DataFrame(cost_comparison_results)
+    threshold_df = pd.DataFrame(calibration_threshold_results)
+
+    predictions_df.to_csv(OUTPUT_DIR / "test_predictions.csv", index=False)
+    comparison_df.to_csv(OUTPUT_DIR / "cost_comparison.csv", index=False)
+    threshold_df.to_csv(
+        OUTPUT_DIR / "calibration_threshold_results.csv", index=False
     )
 
     # Export separate tables for each model
@@ -585,6 +649,10 @@ def run_experiment() -> None:
 
     print("Number of cost experiments:",
           len(costs_df))
+
+    print("Number of prediction rows:", len(predictions_df))
+    print("Number of cost policy rows:", len(comparison_df))
+    print("Number of calibration threshold rows:", len(threshold_df))
 
     print("\nResults saved to:", OUTPUT_DIR)
 
