@@ -43,3 +43,5 @@ data/processed/*
 # Temporary files
 *.tmp
 *.log
+
+/experiment_results.zip
