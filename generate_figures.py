@@ -1,4 +1,4 @@
-"""Export the 41 figures and five supplementary tables from saved results."""
+"""Export 44 figures and six supplementary tables from saved results."""
 import argparse
 from pathlib import Path
 
@@ -13,6 +13,7 @@ from src.visualization import (
     load_results, load_tuning_summary, save_figure,
     plot_baseline_vs_tuned, plot_cv_auc, plot_train_vs_cv, plot_train_cv_gap,
     plot_roc_curve, plot_precision_recall, plot_confusion_matrices,
+    plot_all_confusion_matrices, calculate_confusion_summary,
     plot_metric_comparison, plot_reliability_diagram,
     plot_probability_distribution, plot_total_cost, plot_cost_policy_comparison,
     plot_cost_saving, plot_threshold_cost, plot_fp_fn, plot_brier_vs_cost,
@@ -31,6 +32,20 @@ def export_figure(fig, output_dir, filename, dpi=300):
 def generate_model_figures(results, tuning, output_dir, dpi=300):
     metrics = results['metrics']
     predictions = results['test_predictions']
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Verify and export all nine matrices at the fixed evaluation threshold.
+    summary = calculate_confusion_summary(predictions, threshold=0.5)
+    check = summary.merge(metrics[['model', 'calibration', 'f1']],
+                          on=['model', 'calibration'], suffixes=('_cm', '_csv'),
+                          validate='one_to_one', how='outer', indicator=True)
+    if len(check) != 9 or not check['_merge'].eq('both').all():
+        raise ValueError('Confusion matrix variants do not match metrics.csv')
+    np.testing.assert_allclose(check.f1_cm, check.f1_csv, rtol=1e-10, atol=1e-12)
+    summary.to_csv(output_dir / 'confusion_matrices_summary.csv', index=False)
+    print('[SAVED] confusion_matrices_summary.csv')
+
     jobs = [
         ('baseline_vs_tuned.png', lambda: plot_baseline_vs_tuned(tuning)),
         ('cv_auc.png', lambda: plot_cv_auc(tuning)),
@@ -39,6 +54,12 @@ def generate_model_figures(results, tuning, output_dir, dpi=300):
         ('roc_curve.png', lambda: plot_roc_curve(predictions)),
         ('precision_recall.png', lambda: plot_precision_recall(predictions)),
         ('confusion_matrices.png', lambda: plot_confusion_matrices(predictions)),
+        ('confusion_matrices_sigmoid.png',
+         lambda: plot_confusion_matrices(predictions, method='sigmoid')),
+        ('confusion_matrices_isotonic.png',
+         lambda: plot_confusion_matrices(predictions, method='isotonic')),
+        ('confusion_matrices_all_9.png',
+         lambda: plot_all_confusion_matrices(predictions)),
         ('f1_comparison.png', lambda: plot_metric_comparison(metrics, 'f1')),
         ('test_auc_comparison.png', lambda: plot_metric_comparison(metrics, 'auc')),
     ]

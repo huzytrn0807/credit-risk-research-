@@ -131,7 +131,8 @@ credit-risk-research-/
 │   ├── test_calibration.py
 │   ├── test_evaluation.py
 │   ├── test_cost_analysis.py
-│   └── test_integration.py
+│   ├── test_integration.py
+│   └── test_visualization.py
 ├── results/
 │   ├── tuning/                       # Best params và kết quả CV
 │   ├── final/                        # 9 CSV thực nghiệm
@@ -160,7 +161,7 @@ Các thư mục đầu ra được tạo trong quá trình chạy; có thể ch�
 | `src/calibration.py` | Hiệu chỉnh xác suất |
 | `src/cost_analysis.py` | Tính ngưỡng, FP, FN và chi phí |
 | `src/visualization.py` | Các hàm đọc kết quả và tạo Figure |
-| `tests/` | Unit Test và Integration Test |
+| `tests/` | Unit Test, Integration Test và kiểm thử trực quan hóa |
 | `run_experiment.py` | Readiness Check và thực nghiệm cuối cùng |
 | `generate_figures.py` | Tạo biểu đồ và bảng phân tích từ CSV |
 
@@ -226,7 +227,7 @@ python -m pytest tests/ -v
 python run_experiment.py
 ```
 
-Bộ test sau khi bổ sung integration test gồm 52 phép thử dự kiến. Integration Test dùng dữ liệu giả lập và thư mục tạm, không ghi đè kết quả nghiên cứu thật. Nếu kiểm thử không đạt, xử lý lỗi trước khi chạy thực nghiệm.
+Bộ test dự kiến gồm **80 phép thử** (49 test ban đầu + 3 integration test + 28 visualization test). Integration Test và Visualization Test sử dụng dữ liệu giả lập và thư mục tạm, không ghi đè kết quả nghiên cứu thật. Các test mới kiểm tra số đếm ma trận nhầm lẫn, ngưỡng, xác suất và nhãn hợp lệ, tính nhất quán của mẫu, thang màu chung, việc xuất ảnh/CSV và đối chiếu F1 Score. Có thể kiểm tra riêng bằng `python -m pytest tests/test_visualization.py -v`. Nếu kiểm thử không đạt, xử lý lỗi trước khi chạy thực nghiệm. Số test thực tế cần xác nhận từ log của môi trường chạy.
 
 `python run_experiment.py` chỉ kiểm tra các thành phần cần thiết và JSON tuning. Khi sẵn sàng, chương trình in `ALL REQUIRED COMPONENTS ARE READY`; thông báo này không có nghĩa là các mô hình đã được đánh giá trên Test.
 
@@ -274,11 +275,27 @@ Tham số tùy chọn `--dpi` (mặc định 300), `--final-dir`, `--tuning-dir`
 | Nhóm | Thư mục | Số ảnh PNG | Bảng CSV bổ sung |
 |---|---|---:|---:|
 | EDA (chạy Notebook riêng) | `results/figures/eda/` | 9 | Các bảng EDA ở `results/` |
-| Model Comparison | `results/figures/models/` | 9 | 0 |
+| Model Comparison | `results/figures/models/` | 12 | 1 |
 | Calibration | `results/figures/calibration/` | 8 | 2 |
 | Cost Analysis | `results/figures/cost/` | 24 | 3 |
 
-Có thể đọc và chạy tương tác các Notebook `02_model_comparison.ipynb`, `03_calibration.ipynb`, `04_cost_analysis.ipynb` thay cho script tạo hình. Chúng dùng chung `src/visualization.py`. Script tạo 41 ảnh phân tích và 5 CSV; không chạy EDA. Nếu có cả 9 ảnh EDA, tổng cộng có 50 ảnh.
+Có thể đọc và chạy tương tác các Notebook `02_model_comparison.ipynb`, `03_calibration.ipynb`, `04_cost_analysis.ipynb` thay cho script tạo hình. Chúng dùng chung `src/visualization.py`. Script tạo **44 ảnh phân tích và 6 CSV**; không chạy EDA. Nếu có cả 9 ảnh EDA, tổng cộng có **53 ảnh chuẩn**.
+
+#### Ma trận nhầm lẫn của chín biến thể
+
+Tại ngưỡng cố định $t=0{,}5$, nhãn dự báo được tính lại từ `y_proba` bằng quy tắc $\hat{y}=1$ nếu $p\geq t$, không sử dụng trực tiếp cột `y_pred`. Hàng là nhãn thực, cột là nhãn dự báo; thứ tự lớp là 0 (Non-default), 1 (Default). Các hình dùng chung thang màu khi có đủ chín biến thể.
+
+| File trong `results/figures/models/` | Nội dung |
+|---|---|
+| `confusion_matrices.png` | 3 ma trận của các mô hình chưa hiệu chỉnh (Uncalibrated) |
+| `confusion_matrices_sigmoid.png` | 3 ma trận sau hiệu chỉnh Sigmoid |
+| `confusion_matrices_isotonic.png` | 3 ma trận sau hiệu chỉnh Isotonic |
+| `confusion_matrices_all_9.png` | 9 ma trận (hàng: phương pháp hiệu chỉnh; cột: mô hình) |
+| `confusion_matrices_summary.csv` | 9 dòng, gồm model, calibration, TN, FP, FN, TP, precision, recall, f1 |
+
+Notebook `02_model_comparison.ipynb` và `generate_figures.py --group models` cùng gọi các hàm `calculate_confusion_summary()`, `plot_confusion_matrices()` và `plot_all_confusion_matrices()` trong module `src/visualization.py`. Cả hai đối chiếu F1 với `metrics.csv` trước khi xuất bảng. Trong Notebook, `EXPORT_SINGLE_MATRICES = True` (mặc định) còn xuất 6 ảnh riêng của các biến thể Sigmoid và Isotonic với tên `confusion_matrix_<model>_<method>.png`, sử dụng `plot_single_confusion_matrix()`. Đặt biến thành `False` để không tạo các ảnh riêng trong lần chạy đó; các ảnh đã có không tự bị xóa. Sáu ảnh riêng không nằm trong 44 ảnh CLI, nên tổng số ảnh có thể là 59 nếu tính cả chúng và 9 ảnh EDA.
+
+Các phân tích này chỉ đọc dự báo Test đã lưu, không huấn luyện lại mô hình, không hiệu chỉnh lại xác suất và không dùng Test để chọn ngưỡng.
 
 ## 7. Kết quả thực nghiệm đã ghi nhận
 
