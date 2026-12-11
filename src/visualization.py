@@ -190,23 +190,153 @@ def plot_precision_recall(predictions, method="uncalibrated"):
     return _finish(fig)
 
 
+def _confusion_summary(predictions, methods, threshold):
+    """Calculate confusion counts and metrics for the requested variants.
+
+    Compare sample IDs and true labels across variants whenever sample_id
+    is available. This also supports small synthetic datasets in tests.
+    """
+    threshold = float(threshold)
+    if not np.isfinite(threshold) or not 0 <= threshold <= 1:
+        raise ValueError("Threshold must be finite and in [0, 1]")
+
+    required = {"model", "calibration", "y_true", "y_proba"}
+    missing = required - set(predictions.columns)
+    if missing:
+        raise ValueError(f"Missing prediction columns: {sorted(missing)}")
+
+    rows = []
+    reference_labels = None
+    reference_counts = None
+    for method in methods:
+        if method not in METHODS:
+            raise ValueError(f"Unsupported calibration method: {method}")
+        for model in MODELS:
+            g = _pred_group(predictions, model, method)
+            y = pd.to_numeric(g["y_true"], errors="raise").to_numpy(dtype=float)
+            p = pd.to_numeric(g["y_proba"], errors="raise").to_numpy(dtype=float)
+
+            if not np.isin(y, [0, 1]).all():
+                raise ValueError(f"Invalid labels for {model}/{method}")
+            if not np.isfinite(p).all() or ((p < 0) | (p > 1)).any():
+                raise ValueError(f"Invalid probabilities for {model}/{method}")
+
+            counts = (int((y == 0).sum()), int((y == 1).sum()))
+            if reference_counts is None:
+                reference_counts = counts
+            elif counts != reference_counts:
+                raise ValueError(f"Class counts differ for {model}/{method}")
+
+            if "sample_id" in g.columns:
+                if g.sample_id.isna().any() or not g.sample_id.is_unique:
+                    raise ValueError(f"Invalid sample IDs for {model}/{method}")
+                labels = pd.Series(y, index=g.sample_id).sort_index()
+                if reference_labels is None:
+                    reference_labels = labels
+                elif not labels.equals(reference_labels):
+                    raise ValueError(f"Sample IDs or labels differ for {model}/{method}")
+
+            y_pred = (p >= threshold).astype(int)
+            tn, fp, fn, tp = map(int, confusion_matrix(y, y_pred, labels=[0, 1]).ravel())
+            precision = tp / (tp + fp) if tp + fp else 0.0
+            recall = tp / (tp + fn) if tp + fn else 0.0
+            f1 = 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else 0.0
+            rows.append({
+                "model": model, "calibration": method,
+                "TN": tn, "FP": fp, "FN": fn, "TP": tp,
+                "precision": precision, "recall": recall, "f1": f1,
+            })
+    return pd.DataFrame(rows)
+
+
+def calculate_confusion_summary(predictions, threshold=0.5):
+    """Return one row for each of the nine model/calibration variants.
+
+    Predictions are recomputed from y_proba using the supplied threshold;
+    the stored y_pred column is not used. Rows follow METHODS, then MODELS.
+    """
+    return _confusion_summary(predictions, METHODS, threshold)
+
+
+def _confusion_plot_data(predictions, method, threshold):
+    """Use a shared scale for all nine variants when all are available.
+
+    Retain support for the original API with data for a single method only.
+    """
+    if method not in METHODS:
+        raise ValueError(f"Unsupported calibration method: {method}")
+    required = {"model", "calibration"}
+    if not required.issubset(predictions.columns):
+        raise ValueError("Predictions must contain model and calibration columns")
+    pairs = set(zip(predictions["model"], predictions["calibration"]))
+    expected = {(m, c) for m in MODELS for c in METHODS}
+    if expected.issubset(pairs):
+        summary = calculate_confusion_summary(predictions, threshold)
+    else:
+        summary = _confusion_summary(predictions, (method,), threshold)
+    vmax = int(summary[["TN", "FP", "FN", "TP"]].to_numpy().max())
+    return summary, max(1, vmax)
+
+
+def _matrix_from_summary(summary, model, method):
+    row = summary.loc[(summary.model == model) &
+                      (summary.calibration == method)].iloc[0]
+    return np.array([[row.TN, row.FP], [row.FN, row.TP]], dtype=int)
+
+
+def _draw_confusion_matrix(ax, cm, title, vmax):
+    """Draw a 2x2 matrix with a common color scale and explicit axes."""
+    image = ax.imshow(cm, cmap="Blues", vmin=0, vmax=vmax)
+    for (i, j), value in np.ndenumerate(cm):
+        ax.text(j, i, f"{value:,}", ha="center", va="center",
+                color="white" if value > vmax / 2 else "black", fontsize=12)
+    ax.set_xticks([0, 1], ["Non-default", "Default"])
+    ax.set_yticks([0, 1], ["Non-default", "Default"])
+    ax.set(title=title, xlabel="Predicted", ylabel="Actual")
+    return image
+
+
 def plot_confusion_matrices(predictions, method="uncalibrated", threshold=0.5):
+    """Plot all three models for a single calibration method."""
+    threshold = float(threshold)
+    summary, vmax = _confusion_plot_data(predictions, method, threshold)
     fig, axes = plt.subplots(1, 3, figsize=(12, 4.3), layout="constrained")
-    matrices = []
-    for model in MODELS:
-        g = _pred_group(predictions, model, method)
-        matrices.append(confusion_matrix(g.y_true, g.y_proba >= threshold, labels=[0, 1]))
-    vmax = max(cm.max() for cm in matrices)
-    for ax, model, cm in zip(axes, MODELS, matrices):
-        image = ax.imshow(cm, cmap="Blues", vmin=0, vmax=vmax)
-        for (i, j), value in np.ndenumerate(cm):
-            ax.text(j, i, f"{value:,}", ha="center", va="center",
-                    color="white" if value > vmax/2 else "black", fontsize=12)
-        ax.set_xticks([0, 1], ["Non-default", "Default"])
-        ax.set_yticks([0, 1], ["Non-default", "Default"])
-        ax.set(title=MODEL_LABELS[model], xlabel="Predicted", ylabel="Actual")
+    for ax, model in zip(axes, MODELS):
+        cm = _matrix_from_summary(summary, model, method)
+        image = _draw_confusion_matrix(ax, cm, MODEL_LABELS[model], vmax)
     fig.colorbar(image, ax=axes.tolist(), shrink=0.7, label="Customers")
-    fig.suptitle(f"Test confusion matrices — {METHOD_LABELS[method]}, t={threshold:.4f}")
+    fig.suptitle(f"Test confusion matrices | {METHOD_LABELS[method]}, t={threshold:.4f}")
+    return fig
+
+
+def plot_all_confusion_matrices(predictions, threshold=0.5):
+    """Plot all nine variants: methods as rows and models as columns."""
+    threshold = float(threshold)
+    summary = calculate_confusion_summary(predictions, threshold)
+    vmax = max(1, int(summary[["TN", "FP", "FN", "TP"]].to_numpy().max()))
+    fig, axes = plt.subplots(3, 3, figsize=(12, 10.5), layout="constrained")
+    for i, method in enumerate(METHODS):
+        for j, model in enumerate(MODELS):
+            cm = _matrix_from_summary(summary, model, method)
+            title = f"{MODEL_LABELS[model]} | {METHOD_LABELS[method]}"
+            image = _draw_confusion_matrix(axes[i, j], cm, title, vmax)
+    fig.colorbar(image, ax=axes.ravel().tolist(), shrink=0.75, label="Customers")
+    fig.suptitle(f"Test confusion matrices | All nine variants, t={threshold:.4f}")
+    return fig
+
+
+def plot_single_confusion_matrix(predictions, model, method="uncalibrated",
+                                 threshold=0.5):
+    """Plot one model/calibration variant, useful for report appendices."""
+    if model not in MODELS:
+        raise ValueError(f"Unsupported model: {model}")
+    threshold = float(threshold)
+    summary, vmax = _confusion_plot_data(predictions, method, threshold)
+    cm = _matrix_from_summary(summary, model, method)
+    fig, ax = plt.subplots(figsize=(5, 4.5), layout="constrained")
+    title = f"{MODEL_LABELS[model]} | {METHOD_LABELS[method]}, t={threshold:.4f}"
+    image = _draw_confusion_matrix(ax, cm, title, vmax)
+    fig.colorbar(image, ax=ax, shrink=0.8, label="Customers")
     return fig
 
 

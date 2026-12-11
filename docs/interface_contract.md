@@ -1,6 +1,8 @@
 # Credit Risk Research - Interface Contract
 
-Version 2: final experiment, result schemas and visualization interfaces.
+Version 3: nine-variant confusion matrix analysis, visualization regression tests and automated export.
+
+Preserves the Version 2 experiment design and original result schemas.
 
 Status: aligned with the supplied source snapshot and exported experiment results.
 The contracts below must be preserved when extending the project.
@@ -583,7 +585,10 @@ not train models, fit calibrators or select thresholds.
 | `plot_train_cv_gap(tuning)` | Figure; train minus CV AUC |
 | `plot_roc_curve(predictions, method="uncalibrated")` | Figure |
 | `plot_precision_recall(predictions, method="uncalibrated")` | Figure; average precision is not trapezoidal PR-AUC |
-| `plot_confusion_matrices(predictions, method="uncalibrated", threshold=0.5)` | Figure |
+| `calculate_confusion_summary(predictions, threshold=0.5)` | DataFrame; nine rows ordered by METHODS then MODELS |
+| `plot_confusion_matrices(predictions, method="uncalibrated", threshold=0.5)` | Figure; three models for one calibration method; backward-compatible signature |
+| `plot_all_confusion_matrices(predictions, threshold=0.5)` | Figure; 3 × 3 panels, methods as rows and models as columns |
+| `plot_single_confusion_matrix(predictions, model, method="uncalibrated", threshold=0.5)` | Figure; one model/method variant |
 | `plot_metric_comparison(metrics, metric="f1")` | Figure; metric is auc, f1 or brier_score |
 | `plot_reliability_diagram(reliability, model)` | Figure |
 | `plot_probability_distribution(predictions, model)` | Figure |
@@ -594,24 +599,48 @@ not train models, fit calibrators or select thresholds.
 | `plot_fp_fn(comparison, model, method="uncalibrated")` | Figure |
 | `plot_brier_vs_cost(metrics, comparison, c_fp=1, c_fn=5)` | Figure; descriptive comparison |
 
+### Confusion matrix contract
+
+- Input columns: `model`, `calibration`, `y_true`, `y_proba`; `sample_id` is present in the final experiment export and should be retained for sample-level verification. `y_pred` is not used.
+- `threshold` must be finite and in [0, 1]; compute `y_pred = (y_proba >= threshold).astype(int)`.
+- Require nonempty groups, binary labels and finite probabilities in [0, 1]. All requested variants must have the same class counts. If `sample_id` is present, IDs must be unique and nonmissing within each variant, and all requested variants must have identical IDs and true labels, regardless of row order. Without IDs only class counts, not identity of customers, can be checked.
+- `calculate_confusion_summary` and `plot_all_confusion_matrices` require all nine expected model/method pairs; method-specific plotting retains support for input containing only the three models of the requested method. `plot_single_confusion_matrix` uses the same group data and scale as the method-specific plot.
+- Labels are ordered `[0, 1]`. Rows represent actual labels and columns predicted labels: `[[TN, FP], [FN, TP]]`.
+- Summary columns, in order: `model`, `calibration`, `TN`, `FP`, `FN`, `TP`, `precision`, `recall`, `f1`. Undefined precision/recall/F1 due to zero denominators are returned as 0.0.
+- All panels share `vmin=0` and `vmax=max(1, maximum count)` across all nine variants when available; otherwise the maximum is computed from the requested method's three models. The scale is based on counts, not proportions.
+- In the final experiment, each row summarizes 6,000 customers (4,673 negatives and 1,327 positives). These are observed dataset-specific counts, not hard-coded requirements of the reusable functions.
+- For the fixed evaluation threshold 0.5, CLI and Notebook merge the summary with `metrics.csv` using the model/calibration key, require all nine matches and verify F1 numerically (`rtol=1e-10`, `atol=1e-12`). No threshold selection or retraining is performed.
+
 Callers own returned figures and should close them after saving/displaying.
 
 ## 19. Analysis notebooks and automated export
 
 - `notebooks/01_eda.ipynb`: training data only; 9 EDA figures.
-- `notebooks/02_model_comparison.ipynb`: tuning and final evaluation; 9 figures.
+- `notebooks/02_model_comparison.ipynb`: tuning and final evaluation; 12 standard figures and one summary CSV; optionally six individual calibrated confusion matrices (`EXPORT_SINGLE_MATRICES = True` by default).
 - `notebooks/03_calibration.ipynb`: Brier, reliability, distribution and ECE; 8 figures.
 - `notebooks/04_cost_analysis.ipynb`: cost policies, threshold curves and trade-offs; 24 figures.
 
-`generate_figures.py` reproduces the 41 analysis figures (not EDA) and five
-supplementary CSV tables. Its public orchestration function is
+`generate_figures.py` reproduces the 44 standard analysis figures (12 models,
+8 calibration, 24 cost; not EDA) and six supplementary CSV tables. Its public orchestration function is
 `generate_all_figures(final_dir=FINAL_DIR, tuning_dir=TUNING_DIR,
 figure_dir=FIGURE_DIR, dpi=300, group="all")`, returning a dict of PNG counts
 for the requested groups. CLI options: `--group`, `--dpi`, `--final-dir`,
 `--tuning-dir`, `--figure-dir`. The default figure root is `results/figures/`.
 
+### Model comparison figure outputs
+
+`generate_model_figures(results, tuning, output_dir, dpi=300)` returns 12 saved PNG paths and writes the nine-row confusion summary CSV. The four confusion matrix PNGs under `results/figures/models/` are:
+
+- `confusion_matrices.png` (three uncalibrated models; original filename retained)
+- `confusion_matrices_sigmoid.png` (three Sigmoid models)
+- `confusion_matrices_isotonic.png` (three Isotonic models)
+- `confusion_matrices_all_9.png` (all nine variants)
+
+The Notebook optionally produces six extra `confusion_matrix_<model>_<method>.png` images for `sigmoid` and `isotonic`. These are not part of the default CLI count. Setting the option to False does not remove existing images. The full project has 53 standard PNGs including 9 EDA figures, or 59 with the six optional images. Existing outputs with the same names are overwritten, not the final experiment CSVs.
+
 | Supplementary CSV (under results/figures/) | Rows | Key / columns |
 |---|---:|---|
+| models/confusion_matrices_summary.csv | 9 | model, calibration, TN, FP, FN, TP, precision, recall, f1 |
 | calibration/calibration_summary.csv | 9 | model, calibration, ece_10_uniform, mean_probability, observed_rate, unique_probabilities, occupied_bins |
 | calibration/calibration_bin_details.csv | 90 | bin, n, mean_probability, observed_rate, absolute_gap, ece_contribution, model, calibration |
 | cost/cost_saving_summary.csv | 27 | model, calibration, c_fp, c_fn, default, cost_sensitive, cost_reduction, saving_pct |
@@ -625,21 +654,32 @@ undefined when default-policy cost is zero. `delta_brier` and `delta_cost`
 are calibrated minus uncalibrated, so negative values represent reductions.
 These derived tables must not replace the original final CSVs.
 
-## 20. Integration tests and release checklist
+## 20. Integration and visualization tests; release checklist
 
 `tests/test_integration.py` exercises the readiness check, tuning parameter
 validation and final experiment on synthetic data with temporary directories.
 It must not overwrite real tuning/final results or download UCI data.
-The supplied test suite contains 49 original tests plus 3 integration tests.
+The supplied test suite has an expected total of 80 cases: 49 original tests,
+3 integration tests and 28 visualization regression tests. Confirm the actual
+count and result in the execution log rather than assuming all tests passed.
+
+`tests/test_visualization.py` uses synthetic predictions and temporary output
+directories. It checks matrix counts and ordering, metrics against sklearn,
+threshold endpoints and invalid values, invalid labels and probabilities,
+missing variants/columns, mismatched sample IDs or labels, row-order
+invariance, shared color scale, backward-compatible plotting, individual image
+export and CLI model-figure export including F1 consistency. No model training
+or UCI download is required for these tests. Run them separately with
+`python -m pytest tests/test_visualization.py -v`.
 
 Before merging:
 
 1. Confirm the intended branch and review `git status` and `git diff`.
-2. Run `python -m pytest tests/ -v` (expected 52 tests if unchanged).
+2. Run `python -m pytest tests/ -v` (expected 80 tests if unchanged).
 3. Run `python -m pip check` and `python run_experiment.py`.
 4. Confirm the nine archived final CSVs conform to section 12.
 5. Run `python generate_figures.py` from the project root to reproduce analysis.
-6. Verify 41 analysis PNGs and five derived CSVs; preserve the nine EDA PNGs.
+6. Verify 44 standard analysis PNGs and six derived CSVs, including nine rows in the confusion summary; preserve the nine EDA PNGs. Optional individual matrices are not counted in the CLI total.
 7. Record Python/library versions, dataset identity and commit SHA.
 8. Review README, report, source changes and result files before merging via PR.
 
